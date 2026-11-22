@@ -126,7 +126,14 @@ def main() -> None:
         sys.exit(__doc__)
     conn = db.connect()
     to_remove = fetch_terplink(conn)
-    fetch_email(conn)
+    # Email problems must never block the TerpLink sync: finish the calendar update,
+    # then fail the run at the end so the problem still gets noticed.
+    email_error = None
+    try:
+        fetch_email(conn)
+    except Exception as err:  # noqa: BLE001 — any email failure, reported below
+        email_error = err
+        print(f"\nEmail: FAILED ({type(err).__name__}: {err})")
     to_remove += email_dupes_of_terplink(conn)
     if to_remove:
         print(f"\n{len(to_remove)} event(s) to remove (cancelled, unlisted, or duplicate):")
@@ -138,6 +145,15 @@ def main() -> None:
         print("\nSyncing to Google Calendar...")
         n, removed = gcal.sync(conn, to_remove)
         print(f"Done: {n} created/updated, {removed} removed.")
+
+    if email_error:
+        hint = ""
+        if "invalid_grant" in str(email_error):
+            hint = (" The Gmail login expired or was revoked: run "
+                    "`python -m freefood.gmail_auth`, then `gh secret set GMAIL_TOKEN < gmail_token.json`.")
+        # ::error:: shows up as an annotation on the GitHub Actions run page.
+        print(f"::error::Calendar synced, but email ingestion failed.{hint}")
+        sys.exit(1)
 
 
 if __name__ == "__main__":
