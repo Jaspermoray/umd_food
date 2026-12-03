@@ -113,7 +113,22 @@ BUILDING_CODE_ROOM = re.compile(
 # verb doesn't match; limited to ALIASES because many official codes are real words.
 ALIAS_CODE = re.compile(r"\b(" + "|".join(k for k in ALIASES if k.isupper()) + r")\b")
 ROOM = re.compile(r"\b(?:room|rm\.?)\s*#?\s*(\d{3,4}[A-Z]?)\b", re.I)
-LABELED_LOCATION = re.compile(r"^\s*(?:where|location|place|venue)\s*[:\-–]\s*(.+)$", re.I | re.M)
+LABELED_LOCATION = re.compile(
+    r"^\s*(?:where(?:\s+to\s+attend)?|location|place|venue)\s*[:\-–]\s*(.+)$", re.I | re.M
+)
+
+# ---------------------------------------------------------------- titles -------
+# In digests/newsletters each event has a heading above it: "Subject: ...",
+# "Series Name: Speaker  Title: Talk title", or just a short heading line.
+SUBJECT_LINE = re.compile(r"^\s*Subject:\s*(.+)$", re.I | re.M)
+SERIES_TITLE = re.compile(r"^(.{3,90}?)\s*Title:\s*(.+)$", re.M)
+LABEL_LINE = re.compile(
+    r"^\s*(?:speaker|date|time|when|where|location|place|venue|room|abstract|refs?|bio|"
+    r"from|to|sent|host|zoom|register|rsvp|cost|contact)\b[^:\n]{0,20}:",
+    re.I,
+)
+SEPARATOR = re.compile(r"^\s*[-=_*~]{8,}\s*$", re.M)
+GENERIC_SUBJECT = re.compile(r"digest|newsletter|weekly|daily|announcements|colloquia|e-?news", re.I)
 
 
 def _next_weekday(start: date, wd: int, force_next: bool = False) -> date:
@@ -201,6 +216,8 @@ def find_times(text: str) -> tuple[tuple[int, int], tuple[int, int] | None] | No
 def find_location(text: str) -> str | None:
     if m := LABELED_LOCATION.search(text):
         loc = re.split(r"\s{2,}|\s+(?:when|time|date)\s*:", m.group(1), flags=re.I)[0]
+        # "ATL 2400 and Zoom: https://..." -> "ATL 2400"
+        loc = re.split(r"\s*(?:,|\band\b|\bor\b|/)?\s*(?:zoom|https?://)", loc, flags=re.I)[0]
         return loc.strip(" .")[:120] or None
     if m := BUILDING_CODE_ROOM.search(text):
         code, room = m.group(1), m.group(2)
@@ -229,6 +246,35 @@ def _paragraphs(body: str) -> list[str]:
     return [p.strip() for p in re.split(r"\n\s*\n", body) if p.strip()]
 
 
+def _looks_like_heading(para: str) -> bool:
+    return (
+        "\n" not in para
+        and 4 <= len(para) <= 90
+        and not LABEL_LINE.match(para)
+        and not para.rstrip().endswith((":", ".", ","))
+        and not para.startswith(("*", "http", "-", ">"))
+        and "http" not in para
+        and len(re.findall(r"[A-Za-z]", para)) >= 3
+        and not FREE_FOOD.search(para)
+    )
+
+
+def _find_heading(paras: list[str], i: int) -> tuple[str | None, int]:
+    """Walk up from paragraph i to this event's heading. Returns (title, heading index)."""
+    for j in range(i, max(-1, i - 8), -1):
+        para = paras[j]
+        if j < i and SEPARATOR.search(para):
+            break
+        if m := SUBJECT_LINE.search(para):
+            return _clean_subject(m.group(1)), j
+        if m := SERIES_TITLE.search(para):
+            series, talk = m.group(1).strip(" :-"), m.group(2).strip()
+            return (f"{series} — {talk}" if series else talk)[:110], j
+        if j < i and _looks_like_heading(para):
+            return para.strip(), j
+    return None, i
+
+
 def extract_events(email: Email) -> list[Event]:
     sent = email.sent.astimezone(ET).date()
     subject = _clean_subject(email.subject)
@@ -239,9 +285,13 @@ def extract_events(email: Email) -> list[Event]:
         food = FREE_FOOD.search(p) or (i == 0 and FREE_FOOD.search(subject))
         if not food or NOT_FREE.search(p):
             continue
-        # Look for details in this paragraph first, then widen to its neighbors + subject.
+        heading, h = _find_heading(paras, i) if len(paras) > 6 else (None, i)
+        # Look for details in this paragraph, then this event's block (heading down to here),
+        # then just after it, and finally the wider neighborhood + subject.
+        block = "\n".join(paras[h: i + 1])
+        after = "\n".join(paras[i + 1: i + 3])
         nearby = "\n".join(paras[max(0, i - 2): i + 3])
-        contexts = [p, f"{subject}\n{nearby}"]
+        contexts = [p, block, after, f"{subject}\n{nearby}"]
         when = next((d for c in contexts if (d := find_date(c, sent))), None)
         times = next((t for c in contexts if (t := find_times(c))), None)
         if not when or not times:
@@ -260,11 +310,12 @@ def extract_events(email: Email) -> list[Event]:
             continue
         seen.add(start)
 
-        # Multi-event newsletter: title from the paragraph; otherwise the subject.
-        title = subject
-        if len(paras) > 6:
+        # Title: the event's own heading in a multi-event email, else the subject line —
+        # unless the subject is just "XYZ Digest", then the paragraph's first sentence.
+        title = heading or subject
+        if not heading and len(paras) > 6 and GENERIC_SUBJECT.search(subject):
             first_line = re.split(r"(?<=[.!?])\s|\n", p)[0]
-            title = first_line[:80].strip(" :-") or subject
+            title = first_line[:80].strip(" :-*") or subject
         sender = re.sub(r"\s*<[^>]+>", "", email.sender).strip('" ') or email.sender
         events.append(Event(
             source="email",

@@ -78,9 +78,9 @@ def _body(payload: dict) -> str:
             walk(p)
 
     walk(payload)
-    if plain:
-        return "\n".join(plain).strip()
-    return _html_to_text("\n".join(htm))
+    text = "\n".join(plain).strip() if plain else _html_to_text("\n".join(htm))
+    # Normalize Windows line endings and non-breaking spaces so text rules see plain text.
+    return text.replace("\r\n", "\n").replace("\r", "\n").replace("\xa0", " ")
 
 
 def fetch_recent(skip_ids: set[str]) -> list[Email]:
