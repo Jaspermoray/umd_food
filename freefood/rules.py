@@ -53,6 +53,9 @@ MONTH_DAY = re.compile(
 )
 # Lookbehind rejects things like "spin-3/2" or "v1/2": a date isn't glued to a word.
 NUMERIC_DATE = re.compile(r"(?<![\w/$.\-])(\d{1,2})/(\d{1,2})(?:/(\d{2}|\d{4}))?(?![\d/])")
+EMAIL_HEADER_DATE = re.compile(
+    r"^\s*Date:\s+(?:\w{3},\s+)?\d{1,2}\s+\w{3}\s+\d{4}\s+\d{1,2}:\d{2}(?::\d{2})?.*$", re.M
+)
 # Lines like "When: ...", "Date & Time: ..." are the most reliable place for date/time.
 WHEN_LINE = re.compile(r"^\s*(?:when|date(?:\s*(?:&|and)\s*time)?|time|day)\s*[:\-–]\s*(.+)$", re.I | re.M)
 WEEKDAY = re.compile(
@@ -281,7 +284,10 @@ def _find_heading(paras: list[str], i: int) -> tuple[str | None, int]:
 def extract_events(email: Email) -> list[Event]:
     sent = email.sent.astimezone(ET).date()
     subject = _clean_subject(email.subject)
-    paras = _paragraphs(email.body)
+    # Digests embed each message's email header ("Date: Wed, 2 Dec 2026 16:58:02 -0500"):
+    # that's when it was sent, not when the event is, so drop those lines.
+    body = EMAIL_HEADER_DATE.sub("", email.body)
+    paras = _paragraphs(body)
     events, seen = [], set()
 
     for i, p in enumerate(paras):
@@ -303,7 +309,7 @@ def extract_events(email: Email) -> list[Event]:
             continue
         where = next((loc for c in contexts if (loc := find_location(c))), None)
         if not where and len(paras) <= 6:  # short email: location may be anywhere
-            where = find_location(email.body)
+            where = find_location(body)
 
         (sh, sm), end_t = times
         start = datetime(when.year, when.month, when.day, sh, sm, tzinfo=ET)
