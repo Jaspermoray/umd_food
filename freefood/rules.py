@@ -51,7 +51,10 @@ MONTH_DAY = re.compile(
     r"(?:st|nd|rd|th)?\b(?:,?\s+(\d{4}))?",
     re.I,
 )
-NUMERIC_DATE = re.compile(r"(?<![\d/$.])(\d{1,2})/(\d{1,2})(?:/(\d{2}|\d{4}))?(?![\d/])")
+# Lookbehind rejects things like "spin-3/2" or "v1/2": a date isn't glued to a word.
+NUMERIC_DATE = re.compile(r"(?<![\w/$.\-])(\d{1,2})/(\d{1,2})(?:/(\d{2}|\d{4}))?(?![\d/])")
+# Lines like "When: ...", "Date & Time: ..." are the most reliable place for date/time.
+WHEN_LINE = re.compile(r"^\s*(?:when|date(?:\s*(?:&|and)\s*time)?|time|day)\s*[:\-–]\s*(.+)$", re.I | re.M)
 WEEKDAY = re.compile(
     r"\b(this\s+|next\s+)?(mon|tues?|wed(?:nes)?|thu(?:rs?)?|fri|sat(?:ur)?|sun)(?:day)?s?\b\.?",
     re.I,
@@ -292,8 +295,10 @@ def extract_events(email: Email) -> list[Event]:
         after = "\n".join(paras[i + 1: i + 3])
         nearby = "\n".join(paras[max(0, i - 2): i + 3])
         contexts = [p, block, after, f"{subject}\n{nearby}"]
-        when = next((d for c in contexts if (d := find_date(c, sent))), None)
-        times = next((t for c in contexts if (t := find_times(c))), None)
+        # Labeled "When:/Date:" lines (in any context) win over dates in running text.
+        labeled = ["\n".join(WHEN_LINE.findall(c)) for c in contexts]
+        when = next((d for c in labeled + contexts if c and (d := find_date(c, sent))), None)
+        times = next((t for c in labeled + contexts if c and (t := find_times(c))), None)
         if not when or not times:
             continue
         where = next((loc for c in contexts if (loc := find_location(c))), None)
